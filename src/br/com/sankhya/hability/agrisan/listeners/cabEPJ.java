@@ -32,13 +32,16 @@ public class cabEPJ implements EventoProgramavelJava {
 
 	@Override
 	public void beforeUpdate(PersistenceEvent event) throws Exception {
-		//VERIFICA SE O USUARIO ESTA ALTERANDO ALGUM DOS CAMPOS: DTENTSAI, CODCENCUS, CODNAT, CODPROJ
+		//VERIFICA SE O USUARIO ESTA ALTERANDO ALGUM DOS CAMPOS: DTENTSAI, DTNEG, CODCENCUS, CODNAT, CODPROJ
 		ModifingFields modificados = event.getModifingFields();
 		Map<String, Object> camposAlterados = new LinkedHashMap<String, Object>();
 		DynamicVO cabNota = (DynamicVO) event.getVo();
 
 		if(modificados.isModifing("DTENTSAI")) {
 			camposAlterados.put("DTENTSAI", cabNota.asTimestamp("DTENTSAI"));
+		}
+		if(modificados.isModifing("DTNEG")) {
+			camposAlterados.put("DTNEG", cabNota.asTimestamp("DTNEG"));
 		}
 		if(modificados.isModifing("CODCENCUS")) {
 			camposAlterados.put("CODCENCUS", cabNota.asBigDecimal("CODCENCUS"));
@@ -56,15 +59,23 @@ public class cabEPJ implements EventoProgramavelJava {
 
 		BigDecimal nuNotaCTe = cabNota.asBigDecimalOrZero("NUNOTA");
 		Map<String, Object> valoresNF = new LinkedHashMap<String, Object>();
-		String bloqueio = verificaAlteracaoCTexNF(nuNotaCTe, camposAlterados, valoresNF);
+		String servico = nomeServico();
+		boolean importacao = isProcessoImportacao(servico);
+		//BASE DA REGRA DOS 5 DIAS (DTENTSAI DO CTE x DTENTSAI DA NF):
+		// - IMPORTACAO: A DATA QUE O PORTAL ESTA GRAVANDO (DATA DO PROPRIO CTE)
+		// - USUARIO: A DATA JA GRAVADA NO CTE, ANTES DA EDICAO (SENAO BASTARIA DIGITAR UMA DATA DISTANTE PARA LIBERAR)
+		Timestamp dtEntSaiBase = cabNota.asTimestamp("DTENTSAI");
+		if(!importacao && modificados.isModifing("DTENTSAI")) {
+			dtEntSaiBase = (Timestamp) modificados.getOldValue("DTENTSAI");
+		}
+		String bloqueio = verificaAlteracaoCTexNF(nuNotaCTe, camposAlterados, valoresNF, dtEntSaiBase);
 		if(bloqueio == null) {
 			return;
 		}
 
-		String servico = nomeServico();
-		if(isProcessoImportacao(servico)) {
+		if(importacao) {
 			//IMPORTACAO DO XML (PORTAL DE IMPORTACAO) GRAVA SEUS PROPRIOS VALORES NA TGFCAB DEPOIS DO VINCULO NA TGFNCT.
-			//NAO BLOQUEIA: MANTEM OS VALORES DA NF NO CTE
+			//NAO BLOQUEIA: MANTEM OS VALORES DA NF NO CTE (DTENTSAI/DTNEG LIBERADAS PELOS 5 DIAS JA FICAM DE FORA)
 			for(Map.Entry<String, Object> campo : valoresNF.entrySet()) {
 				cabNota.setProperty(campo.getKey(), campo.getValue());
 			}
@@ -129,13 +140,15 @@ public class cabEPJ implements EventoProgramavelJava {
 					+ "CAB.CODNAT AS CODNATCTE,\n"
 					+ "CAB.DTENTSAI AS DTENTSAICTE,\n"
 					+ "CAB.CODPROJ AS CODPROJCTE,\n"
+					+ "CAB.DTNEG AS DTNEGCTE,\n"
 					+ "\n"
 					+ "NF.NUNOTA AS NUNOTANF,\n"
 					+ "NF.NUMNOTA AS NUMNOTANF,\n"
 					+ "NF.CODCENCUS AS CODCENCUSNF,\n"
 					+ "NF.CODNAT AS CODNATNF,\n"
 					+ "NF.DTENTSAI AS DTENTSAINF,\n"
-					+ "NF.CODPROJ AS CODPROJNF\n"
+					+ "NF.CODPROJ AS CODPROJNF,\n"
+					+ "NF.DTNEG AS DTNEGNF\n"
 					+ "\n"
 					+ "FROM TGFCAB CAB\n"
 					+ "INNER JOIN TGFTOP TPO ON TPO.CODTIPOPER = CAB.CODTIPOPER AND TPO.DHALTER = CAB.DHTIPOPER\n"
@@ -146,14 +159,23 @@ public class cabEPJ implements EventoProgramavelJava {
 			rset = query.executeQuery();
 			//PERCORRE TODAS AS NOTAS VINCULADAS AO CTE
 			while(rset.next()) {
-				//VERIFICA OS CAMPOS DO CTE LANÇADO: DTENTSAI, CODCENCUS, CODNAT, CODPROJ
+				//VERIFICA OS CAMPOS DO CTE LANÇADO: DTENTSAI, DTNEG, CODCENCUS, CODNAT, CODPROJ
 				//SE CAMPOS FOREM DIFERENTES DA NF PRECISAM SER IGUAIS A NF LANÇADA ONDE BUSCAMOS VIA TGFNCT
 				Map<String, Object> camposAlterar = new LinkedHashMap<String, Object>();
 
 				Timestamp dtEntSaiCTe = rset.getTimestamp("DTENTSAICTE");
 				Timestamp dtEntSaiNF = rset.getTimestamp("DTENTSAINF");
-				if(!iguais(dtEntSaiCTe, dtEntSaiNF)) {
-					camposAlterar.put("DTENTSAI", dtEntSaiNF);
+				//DTENTSAI DO CTE A MAIS DE 5 DIAS DA NF: MANTEM DTENTSAI E DTNEG DO CTE
+				boolean datasLiberadas = diferencaLiberada(dtEntSaiCTe, dtEntSaiNF);
+				if(!datasLiberadas) {
+					if(!iguais(dtEntSaiCTe, dtEntSaiNF)) {
+						camposAlterar.put("DTENTSAI", dtEntSaiNF);
+					}
+					Timestamp dtNegCTe = rset.getTimestamp("DTNEGCTE");
+					Timestamp dtNegNF = rset.getTimestamp("DTNEGNF");
+					if(!iguais(dtNegCTe, dtNegNF)) {
+						camposAlterar.put("DTNEG", dtNegNF);
+					}
 				}
 
 				BigDecimal codCenCusCTe = rset.getBigDecimal("CODCENCUSCTE");
@@ -427,11 +449,25 @@ public class cabEPJ implements EventoProgramavelJava {
 		}
 	}
 
+	//ACIMA DESTA DIFERENCA DE DIAS (DTENTSAI DO CTE x DTENTSAI DA NF) A ALTERACAO DE DTENTSAI E DTNEG E LIBERADA
+	//E AS DATAS DO CTE SAO MANTIDAS NA IMPORTACAO
+	private static final BigDecimal DIAS_LIBERA_ALTERACAO = new BigDecimal(5);
+
+	/*TRUE QUANDO AS DUAS DATAS ESTAO A MAIS DE DIAS_LIBERA_ALTERACAO DIAS UMA DA OUTRA (IGNORA HORA)*/
+	private static boolean diferencaLiberada(Timestamp dataCTe, Timestamp dataNF) {
+		if(dataCTe == null || dataNF == null) return false;
+		long dias = Math.abs(java.time.temporal.ChronoUnit.DAYS.between(
+				dataNF.toLocalDateTime().toLocalDate(), dataCTe.toLocalDateTime().toLocalDate()));
+		return dias > DIAS_LIBERA_ALTERACAO.longValue();
+	}
+
 	/*VERIFICA SE OS VALORES ALTERADOS NO CTE SAO DIFERENTES DAS NFs VINCULADAS VIA TGFNCT.
 	  RETORNA A MENSAGEM DE BLOQUEIO DA PRIMEIRA NF DIVERGENTE OU NULL SE ESTIVER TUDO IGUAL.
-	  valoresNF (OPCIONAL) RECEBE OS VALORES DA NF DIVERGENTE PARA OS CAMPOS DIFERENTES*/
+	  valoresNF (OPCIONAL) RECEBE OS VALORES DA NF DIVERGENTE PARA OS CAMPOS DIFERENTES.
+	  dtEntSaiBase: DTENTSAI DO CTE USADA NA REGRA DOS 5 DIAS. ACIMA DE 5 DIAS DA DTENTSAI DA NF,
+	  DTENTSAI E DTNEG FICAM LIBERADAS (OS DEMAIS CAMPOS CONTINUAM VALIDADOS)*/
 	public static String verificaAlteracaoCTexNF(BigDecimal nuNotaCTe, Map<String, Object> camposAlterados,
-			Map<String, Object> valoresNF) throws MGEModelException {
+			Map<String, Object> valoresNF, Timestamp dtEntSaiBase) throws MGEModelException {
 		JapeSession.SessionHandle hnd = null;
 		JdbcWrapper jdbc = null;
 		NativeSql query = null;
@@ -448,7 +484,8 @@ public class cabEPJ implements EventoProgramavelJava {
 					+ "NF.CODCENCUS AS CODCENCUS,\n"
 					+ "NF.CODNAT AS CODNAT,\n"
 					+ "NF.CODPROJ AS CODPROJ,\n"
-					+ "NF.DTENTSAI AS DTENTSAI\n"
+					+ "NF.DTENTSAI AS DTENTSAI,\n"
+					+ "NF.DTNEG AS DTNEG\n"
 					+ "\n"
 					+ "FROM TGFCAB CAB\n"
 					+ "INNER JOIN TGFTOP TPO ON TPO.CODTIPOPER = CAB.CODTIPOPER AND TPO.DHALTER = CAB.DHTIPOPER\n"
@@ -459,11 +496,18 @@ public class cabEPJ implements EventoProgramavelJava {
 			rset = query.executeQuery();
 			//PERCORRE TODAS AS NOTAS VINCULADAS AO CTE
 			while(rset.next() && bloqueio == null) {
+				//DTENTSAI DO CTE A MAIS DE 5 DIAS DA DTENTSAI DA NF: DTENTSAI E DTNEG LIBERADAS PARA ESSA NF
+				boolean datasLiberadas = diferencaLiberada(dtEntSaiBase, rset.getTimestamp("DTENTSAI"));
+
 				StringBuilder campos = new StringBuilder();
 				StringBuilder valores = new StringBuilder();
 
 				for(Map.Entry<String, Object> campo : camposAlterados.entrySet()) {
-					Object valorNF = "DTENTSAI".equals(campo.getKey())
+					boolean campoData = "DTENTSAI".equals(campo.getKey()) || "DTNEG".equals(campo.getKey());
+					if(campoData && datasLiberadas) {
+						continue;
+					}
+					Object valorNF = campoData
 							? rset.getTimestamp(campo.getKey())
 							: rset.getBigDecimal(campo.getKey());
 					if(!iguais(campo.getValue(), valorNF)) {
