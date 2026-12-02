@@ -66,7 +66,7 @@ public class iteEPJ implements EventoProgramavelJava{
 	private static void validaMovimentacaoSemInventario(PersistenceEvent event) throws Exception {
 		//PARAMETRO GERAL DA TRAVA (NULO/INEXISTENTE = DESLIGADA)
 		DynamicVO parametro = JapeFactory.dao(DynamicEntityNames.PARAMETRO_SISTEMA)
-				.findOne(" CHAVE = 'HBTRAVMOVSEMINV' ");
+				.findOne(" CHAVE = 'AD_HBTRMOVSINV' ");
 		if(parametro == null || !"S".equals(parametro.asString("LOGICO"))) return;
 
 		DynamicVO itemNota = (DynamicVO) event.getVo();

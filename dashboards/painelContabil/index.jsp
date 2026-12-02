@@ -168,6 +168,7 @@
 
     {nuDsb:212, g:'aud',  ic:'shield', t:'Auditoria de Dados',                           d:'Conferência e consistência de cadastros e lançamentos'},
     {nuDsb:297, g:'aud',  ic:'book',   t:'Auditoria Notas Não Geradas no Livro',         d:'Notas sem registro nos livros fiscais', inc:'2026-11-13'},
+    {nuDsb:308, g:'aud',  ic:'camera', t:'Auditoria Imobilizado Painel',                 d:'Posição do imobilizado e auditoria fotográfica dos bens', inc:'2026-11-30'},
     {nuDsb:210, g:'aud',  ic:'clock',  t:'Notas Não Confirmadas',                        d:'Notas pendentes de confirmação'},
     {nuDsb:208, g:'aud',  ic:'hash',   t:'Consulta Nº Único',                            d:'Localiza um lançamento pelo número único'},
     {nuDsb:211, g:'aud',  ic:'list',   t:'Movimentos por TOP',                           d:'Movimentação agrupada por tipo de operação'},
@@ -200,6 +201,7 @@
     receipt:'<path d="M5 3v18l2.5-1.5L10 21l2-1.5 2 1.5 2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5z"/><path d="M9 9h6M9 13h6"/>',
     scale:'<path d="M12 3v18M7 21h10M5 7h14"/><path d="M5 7l-3 7a3.5 3.5 0 0 0 6 0zM19 7l-3 7a3.5 3.5 0 0 0 6 0z"/>',
     sheet:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+    camera:'<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
     go:'<path d="M7 17L17 7M8 7h9v9"/>'
   };
   function svg(k){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[k] + '</svg>'; }
