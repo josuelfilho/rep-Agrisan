@@ -18,7 +18,9 @@ import br.com.sankhya.jape.event.PersistenceEvent;
 import br.com.sankhya.jape.event.TransactionContext;
 import br.com.sankhya.jape.sql.NativeSql;
 import br.com.sankhya.modelcore.MGEModelException;
+import br.com.sankhya.modelcore.comercial.ComercialUtils;
 import br.com.sankhya.modelcore.util.EntityFacadeFactory;
+import br.com.sankhya.jape.wrapper.JapeFactory;
 import br.com.sankhya.ws.ServiceContext;
 import br.com.sankhya.jape.vo.DynamicVO;
 
@@ -26,8 +28,49 @@ public class cabEPJ implements EventoProgramavelJava {
 
 	@Override
 	public void beforeInsert(PersistenceEvent event) throws Exception {
-		// TODO Auto-generated method stub
+		DynamicVO cabNota = (DynamicVO) event.getVo();
+		aplicaTOPPortalImportacao(cabNota);
+	}
 
+	/*O PORTAL DE IMPORTACAO (ImportacaoXmlNotaCompraHelper.incluirCabecalhoCTeTerceiros) GRAVA O CABECALHO DO CTE
+	  SEMPRE COM A TOP DAS PREFERENCIAS ("TOP p/ Cabecalho CT-e"), IGNORANDO A TOP QUE O USUARIO TROCOU NO REGISTRO
+	  DO PORTAL (ImportacaoXMLNotas.CODTIPOPER). AQUI A TOP DO REGISTRO DO PORTAL PREVALECE.*/
+	private static void aplicaTOPPortalImportacao(DynamicVO cabNota) throws Exception {
+		if(!isProcessoImportacao(nomeServico())) {
+			return;
+		}
+		String chaveCTe = cabNota.asString("CHAVECTE");
+		if(chaveCTe == null || chaveCTe.trim().isEmpty()) {
+			return;
+		}
+
+		DynamicVO importacaoVO = JapeFactory.dao("ImportacaoXMLNotas").findOne("CHAVEACESSO = ?", chaveCTe.trim());
+		if(importacaoVO == null) {
+			return;
+		}
+		BigDecimal topPortal = importacaoVO.asBigDecimal("CODTIPOPER");
+		BigDecimal topAtual = cabNota.asBigDecimal("CODTIPOPER");
+		if(topPortal == null || topPortal.signum() == 0 || iguais(topPortal, topAtual)) {
+			return;
+		}
+
+		DynamicVO topPortalVO = ComercialUtils.getTipoOperacao(topPortal);
+		if(topPortalVO == null) {
+			return;
+		}
+		//SO TROCA SE A TOP DO PORTAL FOR DO MESMO TIPO DE MOVIMENTO DA TOP PADRAO (EVITA GERAR OUTRO TIPO DE NOTA)
+		if(topAtual != null) {
+			DynamicVO topAtualVO = ComercialUtils.getTipoOperacao(topAtual);
+			if(topAtualVO != null && !iguais(topAtualVO.asString("TIPMOV"), topPortalVO.asString("TIPMOV"))) {
+				System.out.println("CTe " + chaveCTe + ": TOP " + topPortal + " do portal ignorada. TIPMOV "
+						+ topPortalVO.asString("TIPMOV") + " diferente da TOP padrao " + topAtual);
+				return;
+			}
+		}
+
+		cabNota.setProperty("CODTIPOPER", topPortal);
+		cabNota.setProperty("DHTIPOPER", topPortalVO.asTimestamp("DHALTER"));
+		System.out.println("CTe " + chaveCTe + ": TOP alterada de " + topAtual + " para " + topPortal + " (registro do portal de importacao)");
 	}
 
 	@Override

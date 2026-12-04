@@ -1,0 +1,8 @@
+<gadget>
+  <level id="lvl_inventario_diario" description="Inventário Diário - Contagem de Estoque">
+    <container orientacao="V" tamanhoRelativo="100">
+      <html5component id="html5_inv_diario" entryPoint="inventarioDiario.jsp">
+      </html5component>
+    </container>
+  </level>
+</gadget>

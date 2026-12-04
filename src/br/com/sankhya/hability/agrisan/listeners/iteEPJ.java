@@ -4,6 +4,8 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 
 import br.com.sankhya.extensions.eventoprogramavel.EventoProgramavelJava;
+import br.com.sankhya.hability.agrisan.actionbutton.inventarioDiarioUtil;
+import br.com.sankhya.hability.agrisan.actionbutton.inventarioDiarioUtil.DiaInventario;
 import br.com.sankhya.jape.event.ModifingFields;
 import br.com.sankhya.jape.event.PersistenceEvent;
 import br.com.sankhya.jape.event.TransactionContext;
@@ -62,7 +64,12 @@ public class iteEPJ implements EventoProgramavelJava{
 		}
 	}
 
-	/*TRAVA: PRODUTO QUE MOVIMENTOU ONTEM SO PODE MOVIMENTAR HOJE SE TIVER CONTAGEM DE ONTEM*/
+	/*TRAVA (INVENTARIO DIARIO): PRODUTO QUE ESTA NA COPIA DO DIA (GERADA PELO inventarioDiarioCopiaJob) SO PODE
+	  MOVIMENTAR ESTOQUE DEPOIS DE CONTADO NA CONTAGEM DE HOJE (TGFCTE SEQUENCIA >= 2 NA DATA DE HOJE).
+	  - SO EMPRESAS DA PREFERENCIA AD_INVDIAEMP (EMPRESA DO ITEM, TGFITE.CODEMP) E GRUPOS COM AD_VALMOVSEMINV = 'S';
+	  - DATA DA COPIA PELA AGENDA (inventarioDiarioUtil): TERCA A SEXTA = ONTEM, SEGUNDA / POS-FERIADO = HOJE;
+	  - DIA SEM TRABALHO (FIM DE SEMANA / FERIADO) OU EMPRESA SEM COPIA NO DIA (SEM MOVIMENTO): NAO TRAVA.
+	  ANTES: "MOVIMENTOU ONTEM E SEM CONTAGEM DATADA DE ONTEM" (NAO BATIA COM COPIA DE ONTEM + CONTAGEM DE HOJE).*/
 	private static void validaMovimentacaoSemInventario(PersistenceEvent event) throws Exception {
 		//PARAMETRO GERAL DA TRAVA (NULO/INEXISTENTE = DESLIGADA)
 		DynamicVO parametro = JapeFactory.dao(DynamicEntityNames.PARAMETRO_SISTEMA)
@@ -71,6 +78,9 @@ public class iteEPJ implements EventoProgramavelJava{
 
 		DynamicVO itemNota = (DynamicVO) event.getVo();
 		if(itemNota.asBigDecimalOrZero("ATUALESTOQUE").signum() == 0) return;
+
+		BigDecimal codEmp = itemNota.asBigDecimalOrZero("CODEMP");
+		if(!inventarioDiarioUtil.empresas().contains(codEmp)) return;
 
 		BigDecimal codProd = itemNota.asBigDecimalOrZero("CODPROD");
 		DynamicVO produto = JapeFactory.dao(DynamicEntityNames.PRODUTO).findByPK(codProd);
@@ -82,26 +92,28 @@ public class iteEPJ implements EventoProgramavelJava{
 		DynamicVO grupoProd = JapeFactory.dao(DynamicEntityNames.GRUPO_PRODUTO).findByPK(codGrupoProd);
 		if(grupoProd == null || !"S".equals(grupoProd.asString("AD_VALMOVSEMINV"))) return;
 
-		//SO EXIGE CONTAGEM SE O PRODUTO MOVIMENTOU ONTEM (ENTROU NA COPIA DE ESTOQUE)
-		boolean movimentouOntem = existe(event,
-				"SELECT 1 FROM TGFITE ITE"
-				+ " INNER JOIN TGFCAB CAB ON CAB.NUNOTA = ITE.NUNOTA"
-				+ " WHERE ITE.CODPROD = :CODPROD"
-				+ " AND ITE.ATUALESTOQUE <> 0"
-				+ " AND CAB.DTNEG >= TRUNC(SYSDATE) - 1"
-				+ " AND CAB.DTNEG < TRUNC(SYSDATE)", codProd);
-		if(!movimentouOntem) return;
+		//DIA SEM TRABALHO: NAO HA INVENTARIO DIARIO
+		DiaInventario inv = inventarioDiarioUtil.agenda().diaInventario(inventarioDiarioUtil.hoje());
+		if(inv == null) return;
 
-		//CONTAGEM DE ONTEM LANCADA PARA O ITEM
-		boolean contadoOntem = existe(event,
+		//SO EXIGE CONTAGEM SE O PRODUTO ESTA NA COPIA DO DIA (MOVIMENTOU NO ULTIMO DIA DE TRABALHO)
+		boolean naCopia = existe(event,
 				"SELECT 1 FROM TGFCTE"
-				+ " WHERE CODPROD = :CODPROD"
-				+ " AND SEQUENCIA >= 2" //SEQUENCIA 1 = COPIA DO ESTOQUE; 2 EM DIANTE = CONTAGEM INFORMADA
-				+ " AND DTCONTAGEM >= TRUNC(SYSDATE) - 1"
-				+ " AND DTCONTAGEM < TRUNC(SYSDATE)", codProd);
-		if(!contadoOntem) {
+				+ " WHERE CODEMP = :CODEMP AND CODPROD = :CODPROD"
+				+ " AND SEQUENCIA = 1" //SEQUENCIA 1 = COPIA DO ESTOQUE
+				+ " AND DTCONTAGEM = :DTCOPIA", "CODEMP", codEmp, "CODPROD", codProd, "DTCOPIA", inv.dtCopia);
+		if(!naCopia) return;
+
+		//CONTAGEM DE HOJE LANCADA PARA O PRODUTO (QUALQUER LOCAL / CONTROLE)
+		boolean contadoHoje = existe(event,
+				"SELECT 1 FROM TGFCTE"
+				+ " WHERE CODEMP = :CODEMP AND CODPROD = :CODPROD"
+				+ " AND SEQUENCIA >= 2" //2 EM DIANTE = CONTAGEM INFORMADA
+				+ " AND DTCONTAGEM = :DTCONT", "CODEMP", codEmp, "CODPROD", codProd, "DTCONT", inv.dtContagem);
+		if(!contadoHoje) {
 			MGEModelException.throwMe(new IllegalStateException("Cód. Produto " + codProd
-					+ " movimentou ontem e não foi inventariado. (Serviço: " + nomeServico() + ")"));
+					+ " está no inventário diário (cópia de " + inventarioDiarioUtil.fmt(inv.dtCopia) + ", empresa " + codEmp
+					+ ") e ainda não foi contado hoje. Lance a contagem no dashboard Inventário Diário. (Serviço: " + nomeServico() + ")"));
 		}
 	}
 
@@ -172,13 +184,15 @@ public class iteEPJ implements EventoProgramavelJava{
 	}
 
 	/*RETORNA TRUE SE A CONSULTA RETORNAR AO MENOS UMA LINHA*/
-	private static boolean existe(PersistenceEvent event, String sql, BigDecimal codProd) throws Exception {
+	private static boolean existe(PersistenceEvent event, String sql, Object... paramsNomeValor) throws Exception {
 		NativeSql query = null;
 		ResultSet rset = null;
 		try {
 			query = new NativeSql(event.getJdbcWrapper());
 			query.appendSql(sql + " AND ROWNUM = 1");
-			query.setNamedParameter("CODPROD", codProd);
+			for(int i = 0; i < paramsNomeValor.length; i += 2) {
+				query.setNamedParameter((String) paramsNomeValor[i], paramsNomeValor[i + 1]);
+			}
 			rset = query.executeQuery();
 			return rset.next();
 		} finally {
